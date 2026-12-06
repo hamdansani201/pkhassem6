@@ -1,0 +1,50 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isAdmin() { return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)); }
+    function mine(id) { return signedIn() && id.matches('.*_' + request.auth.uid); }
+    function exam(code) { return get(/databases/$(database)/documents/exams/$(code)).data; }
+    // Masa dikuatkuasakan oleh pelayan, dengan kelonggaran 90 saat.
+    function inTime(sub) { return request.time < sub.startedAt + duration.value(exam(sub.code).minutes * 60 + 90, 's'); }
+    function sub(id) { return get(/databases/$(database)/documents/subs/$(id)).data; }
+    function validSub() {
+      return request.resource.data.keys().hasOnly(['code','uid','name','ng','ic','mt','cls','answers','startedAt','updatedAt','sent'])
+        && request.resource.data.name is string && request.resource.data.name.size() <= 120
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    match /admins/{uid} { allow get: if signedIn() && request.auth.uid == uid; allow write: if false; }
+    match /bank/{code}  { allow read, write: if isAdmin(); }
+    match /exams/{code} { allow read: if signedIn(); allow write: if isAdmin(); }
+    match /marks/{id}   { allow read, write: if isAdmin(); }
+
+    match /subs/{id} {
+      allow get: if isAdmin() || mine(id);
+      allow list, delete: if isAdmin();
+      allow create: if signedIn() && validSub()
+        && id == request.resource.data.code + '_' + request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && exists(/databases/$(database)/documents/exams/$(request.resource.data.code))
+        && request.resource.data.startedAt == request.time;
+      allow update: if mine(id) && validSub() && inTime(resource.data)
+        && request.resource.data.code == resource.data.code
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.startedAt == resource.data.startedAt;
+
+      match /imgs/{img} {
+        allow read: if isAdmin() || mine(id);
+        allow create: if mine(id) && inTime(sub(id))
+          && request.resource.data.keys().hasOnly(['part','data'])
+          && request.resource.data.data.size() < 900000;
+        allow delete: if isAdmin() || (mine(id) && inTime(sub(id)));
+      }
+    }
+
+    match /cam/{id} {
+      allow read: if isAdmin() || mine(id);
+      allow create, update: if mine(id) && request.resource.data.img.size() < 100000;
+      allow delete: if isAdmin() || mine(id);
+    }
+  }
+}
